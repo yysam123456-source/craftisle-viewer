@@ -4,3 +4,7 @@ public/
 .env
 *.log
 config.js
+
+# Cloudflare Workers
+dist/
+.wrangler/
