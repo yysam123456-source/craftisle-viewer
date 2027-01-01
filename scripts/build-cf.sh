@@ -15,6 +15,7 @@ mkdir -p dist
 
 for f in \
   index.html docx-viewer.html pdf-viewer.html pptx-viewer.html xlsx-viewer.html \
+  privacy.html terms.html about.html contact.html ads.txt \
   favicon.ico robots.txt sitemap.xml llms.txt \
   monetag.js config.js craftisle-viewer-manifest.json \
   bc5ea768dc1744f3aad8f3ea9e5f90b0.txt; do
