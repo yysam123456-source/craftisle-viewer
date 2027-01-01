@@ -1,49 +1,63 @@
-// monetag.js — Ad loader with centralized config support
-// Centralized config: https://raw.githubusercontent.com/yysam123456-source/craftisle-configs/main/configs/ads-config.json
+// monetag.js — 广告加载器：开关一律读「广告开关中心」(craftisle-configs/configs/ads-config.json)
+// 与主站 lib/config/ads.ts 同一套口径：raw → jsDelivr → 全关（fail-closed）
+// v2：killSwitch / sites 精确·去www·通配（*.craftisle.com） / defaults；未命中走 defaults
+// 本地调试：localStorage['ads_override'] = 'true' | 'false'，或 window.__toggleAds()
 (function () {
-  const STORAGE_KEY = 'ads_override';
-  const REMOTE_CONFIG_URL = 'https://raw.githubusercontent.com/yysam123456-source/craftisle-configs/main/configs/ads-config.json';
-  const CACHE_KEY = 'ads_config_cache';
-  const CACHE_TTL = 5 * 60 * 1000; // 5 minutes
+  const OK_KEY = 'ads_override';
+  const CACHE_KEY = 'ads_config_cache_v2';
+  const CACHE_TTL = 2 * 60 * 1000;
+  const REPO = 'yysam123456-source/craftisle-configs';
+  const ENDPOINTS = [
+    `https://raw.githubusercontent.com/${REPO}/main/configs/ads-config.json`,
+    `https://cdn.jsdelivr.net/gh/${REPO}@main/configs/ads-config.json`,
+  ];
 
-  // Read localStorage override
-  function getLocalOverride() {
-    const val = localStorage.getItem(STORAGE_KEY);
-    if (val === 'true') return true;
-    if (val === 'false') return false;
+  function matchSite(sites, host) {
+    if (!sites) return null;
+    const lower = host.toLowerCase();
+    const bare = lower.replace(/^www\./, '');
+    if (sites[lower]) return sites[lower];
+    if (sites[bare]) return sites[bare];
+    const parts = bare.split('.');
+    for (let i = 1; i < parts.length; i++) {
+      const w = '*.' + parts.slice(i).join('.');
+      if (sites[w]) return sites[w];
+    }
     return null;
   }
 
-  // Fetch remote config with cache
-  async function fetchRemoteConfig() {
+  function resolve(cfg, host) {
+    const isV2 = typeof cfg.version === 'number' && cfg.version >= 2;
+    const killed = cfg.killSwitch === true || (!isV2 && cfg.enabled === false);
+    const defaults = isV2 ? (cfg.defaults || {}) : { monetag: cfg.monetag, adsense: cfg.adsense };
+    const site = matchSite(cfg.sites, host) || {};
+    const pick = (k) => (site[k] !== undefined ? site[k] : defaults[k]);
+    return { monetag: killed ? false : Boolean(pick('monetag')), adsense: killed ? false : Boolean(pick('adsense')) };
+  }
+
+  async function fetchState() {
     const cached = localStorage.getItem(CACHE_KEY);
     if (cached) {
       try {
-        const { value, timestamp } = JSON.parse(cached);
-        if (Date.now() - timestamp < CACHE_TTL) {
-          return value;
-        }
+        const { value, at } = JSON.parse(cached);
+        if (Date.now() - at < CACHE_TTL) return value;
       } catch {}
     }
-
-    try {
-      const res = await fetch(`${REMOTE_CONFIG_URL}?_t=${Date.now()}`, {
-        cache: 'no-store',
-        signal: AbortSignal.timeout(3000),
-      });
-      if (res.ok) {
-        const config = await res.json();
-        const enabled = config.enabled && config.monetag !== false;
-        localStorage.setItem(CACHE_KEY, JSON.stringify({ value: enabled, timestamp: Date.now() }));
-        return enabled;
-      }
-    } catch {}
-
-    // Fall back to window.ADVER_ENABLE (backward compatibility)
-    return window.ADVER_ENABLE === 'true';
+    for (const url of ENDPOINTS) {
+      try {
+        const res = await fetch(`${url}?_t=${Date.now()}`, { cache: 'no-store', signal: AbortSignal.timeout(1800) });
+        if (!res.ok) continue;
+        const cfg = await res.json();
+        if (!cfg || typeof cfg !== 'object') continue;
+        const value = resolve(cfg, window.location.hostname);
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ value, at: Date.now() }));
+        return value;
+      } catch {}
+    }
+    // 全链路取不到 → 全关（fail-closed），不再回退到任何硬编码“开”
+    return { monetag: false, adsense: false };
   }
 
-  // Load Monetag Vignette Banner
   function loadAd() {
     const s = document.createElement('script');
     s.dataset.zone = '11117037';
@@ -51,30 +65,22 @@
     document.body.appendChild(s);
   }
 
-  // Main logic
   (async function () {
-    // 1. Check localStorage override
-    const localOverride = getLocalOverride();
-    if (localOverride !== null) {
-      if (localOverride) loadAd();
-      return;
+    let enabled;
+    const ov = localStorage.getItem(OK_KEY);
+    if (ov === 'true' || ov === 'false') {
+      enabled = ov === 'true';
+    } else {
+      enabled = (await fetchState()).monetag;
     }
-
-    // 2. Fetch remote config
-    const enabled = await fetchRemoteConfig();
-    if (enabled) {
-      if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', loadAd);
-      } else {
-        loadAd();
-      }
-    }
+    if (!enabled) return;
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', loadAd);
+    else loadAd();
   })();
 
-  // Expose toggle function for settings button
   window.__toggleAds = function () {
-    const current = localStorage.getItem(STORAGE_KEY) === 'true';
-    localStorage.setItem(STORAGE_KEY, (!current).toString());
+    const cur = localStorage.getItem(OK_KEY) === 'true';
+    localStorage.setItem(OK_KEY, String(!cur));
     location.reload();
   };
 })();
